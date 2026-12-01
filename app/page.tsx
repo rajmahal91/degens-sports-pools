@@ -207,7 +207,7 @@ export default function Home() {
           poolId: e.pool_id,
           userId: e.user_id,
           entryName: e.entry_name,
-          status: e.status || e.entry_status,
+          status: e.entry_status || e.status,
         }));
         const mappedGames = (b.games || []).map((g: any) => ({
           id: g.id,
@@ -433,6 +433,7 @@ export default function Home() {
         survivorPoolIds.has(e.poolId) &&
         (!selectedPoolId || e.poolId === selectedPoolId),
     ) || availableSurvivorEntries[0];
+  const survivorEliminated = activeSurvivor?.status === "ELIMINATED";
   const currentGames = games.filter((g) => g.week === currentWeek);
   const pickWeekGames = games.filter((g) => g.week === pickWeek);
   const selectedSurvivor = survivorPicks.find(
@@ -584,13 +585,13 @@ export default function Home() {
     account?.displayName || account?.username || account?.email?.split("@")[0] || "Player";
 
   function selectSurvivor(gameId: string, teamCode: string, teamName: string) {
-    if (!activeSurvivor) return;
+    if (!activeSurvivor || survivorEliminated) return;
     if (usedSurvivorTeams.has(teamCode)) return;
     setPendingSurvivor({ gameId, teamCode, teamName });
     setNotice(null);
   }
   async function confirmSurvivor() {
-    if (!activeSurvivor || !pendingSurvivor || savingSurvivor) return;
+    if (!activeSurvivor || survivorEliminated || !pendingSurvivor || savingSurvivor) return;
     const entryId = activeSurvivor.id;
     const { gameId, teamCode, teamName } = pendingSurvivor;
     const confirmed: SurvivorPick = {
@@ -1197,7 +1198,7 @@ export default function Home() {
                     (pick) => pick.entryId === pickemEntry?.id && weekGameIds.has(pick.gameId),
                   ).length;
                   const status = pickMode === "survivor"
-                    ? survivorSaved ? "Pick saved" : "Not picked"
+                    ? survivorEliminated ? "Eliminated" : survivorSaved ? "Pick saved" : "Not picked"
                     : weekGames.length ? `${pickemSaved}/${weekGames.length} saved` : "Schedule pending";
                   const currentLabel = week === currentWeek ? " — Current" : "";
                   return (
@@ -1216,7 +1217,7 @@ export default function Home() {
                   <span className="eyebrow">
                     NFL SURVIVOR · WEEK {pickWeek}
                   </span>
-                  <h1>Choose one team</h1>
+                  <h1>{survivorEliminated ? "Eliminated" : "Choose one team"}</h1>
                 </div>
               </div>
               <div className="entryTabs">
@@ -1234,6 +1235,8 @@ export default function Home() {
                   </button>
                 ))}
               </div>
+              {!survivorEliminated && (
+                <>
               {usedSurvivorTeams.size > 0 && (
                 <div className="ruleBox">
                   <strong>Teams saved in another week are unavailable</strong>
@@ -1314,6 +1317,8 @@ export default function Home() {
                     </button>
                   </div>
                 )
+              )}
+                </>
               )}
             </>
           )}
