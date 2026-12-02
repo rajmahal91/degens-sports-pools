@@ -71,6 +71,30 @@ export default function Fantasy() {
     finally { setSaving(false); }
   }
 
+  const [live, setLive] = useState<{ key: string; rows: { slot: string; points: number | null }[]; unavailable: boolean } | null>(null);
+  const liveKey = JSON.stringify([entry?.id, round?.id, entryPicks.filter(p => p.round_id === round?.id).map(p => p.athlete_id)]);
+  useEffect(() => {
+    if (!entry?.id || !round?.id || !selectedCount || !ready || !roundStatus.startsAt) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      if (Date.now() < new Date(roundStatus.startsAt!).getTime()) return;
+      try {
+        const params = new URLSearchParams({ entryId: entry.id, roundId: round.id });
+        const response = await fetch(`/api/fantasy/live?${params}`, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Stats unavailable");
+        const data = await response.json();
+        if (!controller.signal.aborted) setLive({ key: liveKey, rows: data.rows, unavailable: false });
+      } catch {
+        if (!controller.signal.aborted) setLive({ key: liveKey, rows: [], unavailable: true });
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 300000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [entry?.id, round?.id, selectedCount, liveKey, ready, roundStatus.startsAt]);
+  const liveRows = live?.key === liveKey ? live.rows : [];
+  const liveTotal = liveRows.some(row => row.points !== null) ? liveRows.reduce((sum, row) => sum + (row.points ?? 0), 0) : null;
+
   const lineupStatus = !ready ? "Loading round…" : roundStatus.locked ? "Locked" : !teams.length ? "Waiting for matchups" : selectedCount === slots.length ? "Lineup complete" : `${selectedCount} of ${slots.length} picks saved`;
   const deadline = ready && roundStatus.startsAt ? new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",
@@ -93,5 +117,14 @@ export default function Fantasy() {
         })}
       </select>
     </label>;
-  })}</div>{ready && roundStatus.locked && <div className="warning">This round is locked because playoff games have started.</div>}{ready && !players.length && <div className="notice">No players are available for this round yet.</div>}{notice && <div className="notice">{notice}</div>}<div className="roundProgress"><strong>{selectedCount}/6 slots filled</strong><span>{new Set(entryPicks.map((pick) => pick.athlete_id)).size} players saved across the postseason.</span></div></section></main>;
+  })}</div>{ready && roundStatus.locked && <div className="warning">This round is locked because playoff games have started.</div>}{ready && !players.length && <div className="notice">No players are available for this round yet.</div>}{notice && <div className="notice">{notice}</div>}{live?.key === liveKey && <section className="fantasyRules" aria-label="Live lineup scoring">
+    <strong>Live lineup · Provisional{liveTotal !== null ? ` · ${liveTotal.toFixed(2)} PPR` : ""}</strong>
+    {live.unavailable ? <span>Live stats are temporarily unavailable.</span> : slots.map(slot => {
+      const pick = entryPicks.find(p => p.round_id === round?.id && p.slot === slot);
+      if (!pick) return null;
+      const points = liveRows.find(row => row.slot === slot)?.points;
+      return <span key={slot}>{slot} · {pick.athletes?.name || "Saved player"} · {points == null ? "Awaiting stats" : `${points.toFixed(2)} PPR`}</span>;
+    })}
+    <small>Checks for updates every five minutes. Official standings are unchanged.</small>
+  </section>}<div className="roundProgress"><strong>{selectedCount}/6 slots filled</strong><span>{new Set(entryPicks.map((pick) => pick.athlete_id)).size} players saved across the postseason.</span></div></section></main>;
 }
