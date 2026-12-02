@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 type Entry = { id: string; entry_name: string; pool_id: string; entry_status: string };
 type Round = { id: string; pool_id: string; label: string; round_order: number };
@@ -11,7 +11,10 @@ const slots = ["QB", "RB1", "RB2", "WR1", "WR2", "TE"] as const;
 const positionFor = (slot: string) => slot === "QB" ? "QB" : slot.startsWith("RB") ? "RB" : slot.startsWith("WR") ? "WR" : "TE";
 
 export default function Fantasy() {
-  const [entries, setEntries] = useState<Entry[]>([]), [rounds, setRounds] = useState<Round[]>([]), [entryId, setEntryId] = useState(""), [roundId, setRoundId] = useState(""), [slot, setSlot] = useState<string>("QB"), [players, setPlayers] = useState<Player[]>([]), [picks, setPicks] = useState<FantasyPick[]>([]), [teams, setTeams] = useState<string[]>([]), [roundStatus, setRoundStatus] = useState({ startsAt: null as string | null, locked: false }), [notice, setNotice] = useState(""), [loading, setLoading] = useState(true);
+  const [entries, setEntries] = useState<Entry[]>([]), [rounds, setRounds] = useState<Round[]>([]), [entryId, setEntryId] = useState(""), [roundId, setRoundId] = useState(""), [players, setPlayers] = useState<Player[]>([]), [picks, setPicks] = useState<FantasyPick[]>([]), [teams, setTeams] = useState<string[]>([]), [roundStatus, setRoundStatus] = useState({ startsAt: null as string | null, locked: false }), [notice, setNotice] = useState(""), [loading, setLoading] = useState(true);
+
+  const [loadedKey, setLoadedKey] = useState("");
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     fetch("/api/bootstrap").then((r) => r.json()).then((b) => {
@@ -26,30 +29,63 @@ export default function Fantasy() {
   const entry = entries.find((item) => item.id === entryId);
   const entryRounds = rounds.filter((item) => item.pool_id === entry?.pool_id);
   const round = entryRounds.find((item) => item.id === roundId) || entryRounds[0];
-  const usedAthleteIds = useMemo(() => new Set(picks.filter((pick) => pick.entry_id === entryId && !(pick.round_id === round?.id && pick.slot === slot)).map((pick) => pick.athlete_id)), [picks, entryId, round?.id, slot]);
+  const entryPicks = picks.filter((pick) => pick.entry_id === entryId);
+  const key = JSON.stringify([entry?.id, round?.id]);
+  const ready = loadedKey === key;
   const selectedCount = picks.filter((pick) => pick.entry_id === entryId && pick.round_id === round?.id).length;
 
   useEffect(() => {
     if (!entry || !round) return;
-    fetch(`/api/fantasy/players?entryId=${encodeURIComponent(entry.id)}&roundId=${encodeURIComponent(round.id)}&slot=${encodeURIComponent(slot)}`).then((r) => r.json()).then((j) => {
-      setPlayers(j.players || []); setTeams(j.teams || []); setRoundStatus({ startsAt: j.round?.startsAt || null, locked: Boolean(j.round?.locked) }); if (j.error) setNotice(j.error);
-    }).catch(() => setNotice("Could not load the playoff player pool."));
-  }, [entry?.id, round?.id, slot]);
-
-  const available = players.filter((player) => player.position === positionFor(slot));
-
-  async function choose(player: Player) {
-    if (!entry || !round || player.used || usedAthleteIds.has(player.id) || roundStatus.locked) return;
+    const controller = new AbortController();
+    setLoadedKey("");
     setNotice("");
-    const response = await fetch("/api/picks/fantasy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ entryId: entry.id, roundId: round.id, slot, athleteId: player.id }) });
-    const body = await response.json();
-    if (!response.ok) { setNotice(body.error || "Could not save player"); return; }
-    setPicks((current) => [...current.filter((pick) => !(pick.entry_id === entry.id && pick.round_id === round.id && pick.slot === slot)), { entry_id: entry.id, round_id: round.id, slot, athlete_id: player.id, athletes: { id: player.id, name: player.full_name, team_code: player.team_code, position: player.position } }]);
-    setNotice(`${player.full_name} saved to ${slot}.`);
+    fetch(`/api/fantasy/players?entryId=${encodeURIComponent(entry.id)}&roundId=${encodeURIComponent(round.id)}`, { signal: controller.signal })
+      .then(async (r) => {
+        const j = await r.json();
+        if (controller.signal.aborted) return;
+        if (!r.ok) throw new Error(j.error || "Could not load the playoff player pool.");
+        setPlayers(j.players || []);
+        setTeams(j.teams || []);
+        setRoundStatus({ startsAt: j.round?.startsAt || null, locked: Boolean(j.round?.locked) });
+        setLoadedKey(key);
+      }).catch((error) => { if (!controller.signal.aborted) setNotice(error.message); });
+    return () => controller.abort();
+  }, [entry?.id, round?.id, key]);
+
+  const usedInAnotherSlot = (id: string, slot: string) => entryPicks.some(
+    (pick) => pick.athlete_id === id && (pick.round_id !== round?.id || pick.slot !== slot),
+  );
+
+  async function choose(slot: string, id: string) {
+    const player = players.find((item) => item.id === id && item.position === positionFor(slot));
+    if (!entry || !round || !ready || !player || saving || entry.entry_status !== "ACTIVE" || usedInAnotherSlot(id, slot) || roundStatus.locked) return;
+    setSaving(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/picks/fantasy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ entryId: entry.id, roundId: round.id, slot, athleteId: id }) });
+      const body = await response.json();
+      if (!response.ok) { setNotice(body.error || "Could not save player."); return; }
+      setPicks((current) => [...current.filter((pick) => !(pick.entry_id === entry.id && pick.round_id === round.id && pick.slot === slot)), { entry_id: entry.id, round_id: round.id, slot, athlete_id: id, athletes: { id, name: player.full_name, team_code: player.team_code, position: player.position } }]);
+      setNotice(`${player.full_name} saved to ${slot}.`);
+    } catch { setNotice("Could not confirm the save. Check your connection and try again."); }
+    finally { setSaving(false); }
   }
 
   if (loading) return <main className="featurePage"><section className="featureShell"><div className="notice">Loading playoff fantasy…</div></section></main>;
   if (!entries.length) return <main className="featurePage"><header className="featureTop"><a href="/">← Home</a><b>NFL PLAYOFF FANTASY</b></header><section className="featureShell"><div className="featureHero"><span>FULL-PPR PLAYOFF POOL</span><h1>No playoff fantasy entry yet</h1><p>Join the NFL Playoff Fantasy pool first, then return here to build your lineups.</p></div><a className="primary" href="/join">Join a Pool</a></section></main>;
 
-  return <main className="featurePage"><header className="featureTop"><a href="/">← Home</a><b>NFL PLAYOFF FANTASY</b><a href="/">Home</a></header><section className="featureShell"><div className="featureHero"><span>FULL PPR · QB · RB · RB · WR · WR · TE</span><h1>Build every playoff round</h1><p>Choose from the teams still alive in each round. Every player can be used once per entry for the entire postseason.</p></div><div className="fantasyRules"><strong>Scoring: full PPR</strong><span>1 point per reception · 1 point per 10 receiving/rushing yards · 1 point per 25 passing yards · TDs 4/6 · INT −2 · fumble lost −2</span></div><label className="fieldLabel">Entry<select className="textInput" value={entryId} onChange={(e) => setEntryId(e.target.value)}>{entries.map((item) => <option key={item.id} value={item.id}>{item.entry_name}</option>)}</select></label><nav className="weekTabs" aria-label="Choose playoff round">{entryRounds.map((item) => <button type="button" key={item.id} className={item.id === round?.id ? "weekActive" : ""} onClick={() => { setRoundId(item.id); setNotice(""); }}>{item.label}</button>)}</nav>{round && <div className="roundSummary"><strong>{round.label}</strong><span>{teams.length ? `Teams available: ${teams.join(", ")}` : "Playoff schedule not synced yet"}{roundStatus.startsAt ? ` · Locks ${new Date(roundStatus.startsAt).toLocaleString()}` : ""}</span></div>}<div className="lineupSlots">{slots.map((item) => { const pick = picks.find((p) => p.entry_id === entryId && p.round_id === round?.id && p.slot === item); return <button type="button" key={item} className={slot === item ? "activeSlot" : ""} onClick={() => setSlot(item)}><small>{item}</small><b>{pick?.athletes?.name || "Select player"}</b><span>{pick?.athletes?.team_code || positionFor(item)}</span></button>; })}</div><h2>Available {positionFor(slot)}s</h2>{roundStatus.locked && <div className="warning">This round is locked because playoff games have started.</div>}{!roundStatus.locked && !available.length && <div className="notice">No players are available yet. The commissioner needs to sync the NFL playoff schedule and player list.</div>}<div className="playerList">{available.map((player) => { const unavailable = player.used || usedAthleteIds.has(player.id); return <button type="button" key={player.id} disabled={unavailable || roundStatus.locked} onClick={() => choose(player)}><div><b>{player.full_name}</b><span>{player.team_code}{player.kickoff ? ` · ${new Date(player.kickoff).toLocaleString()}` : ""}</span></div><small>{unavailable ? "USED" : roundStatus.locked ? "LOCKED" : "SELECT"}</small></button>; })}</div>{notice && <div className="notice">{notice}</div>}<div className="roundProgress"><strong>{selectedCount}/6 slots filled</strong><span>{usedAthleteIds.size} players already used by this entry across the postseason.</span></div></section></main>;
+  return <main className="featurePage"><header className="featureTop"><a href="/">← Home</a><b>NFL PLAYOFF FANTASY</b><a href="/">Home</a></header><section className="featureShell"><div className="featureHero"><span>FULL PPR · QB · RB · RB · WR · WR · TE</span><h1>Build every playoff round</h1><p>Choose from the teams still alive in each round. Every player can be used once per entry for the entire postseason.</p></div><div className="fantasyRules"><strong>Scoring: full PPR</strong><span>1 point per reception · 1 point per 10 receiving/rushing yards · 1 point per 25 passing yards · TDs 4/6 · INT −2 · fumble lost −2</span></div><label className="fieldLabel">Entry<select className="textInput" value={entryId} disabled={saving} onChange={(e) => setEntryId(e.target.value)}>{entries.map((item) => <option key={item.id} value={item.id}>{item.entry_name}</option>)}</select></label><nav className="weekTabs" aria-label="Choose playoff round">{entryRounds.map((item) => <button type="button" disabled={saving} key={item.id} className={item.id === round?.id ? "weekActive" : ""} onClick={() => { setRoundId(item.id); setNotice(""); }}>{item.label}</button>)}</nav>{round && <div className="roundSummary"><strong>{round.label}</strong><span>{ready && teams.length ? `Teams available: ${teams.join(", ")}` : "Playoff schedule not synced yet"}{ready && roundStatus.startsAt ? ` · Locks ${new Date(roundStatus.startsAt).toLocaleString()}` : ""}</span></div>}<div className="lineupSlots">{slots.map((item) => {
+    const pick = entryPicks.find((p) => p.round_id === round?.id && p.slot === item);
+    const options = ready ? players.filter((p) => p.position === positionFor(item)) : [];
+    return <label className="fieldLabel" key={item}>{item}
+      <select className="textInput" value={pick?.athlete_id || ""} disabled={!ready || saving || roundStatus.locked || entry?.entry_status !== "ACTIVE" || !options.length} onChange={(event) => void choose(item, event.target.value)}>
+        <option value="" disabled>Select player</option>
+        {pick && !options.some((p) => p.id === pick.athlete_id) && <option value={pick.athlete_id}>{pick.athletes?.name || "Saved player"}</option>}
+        {options.map((player) => {
+          const used = usedInAnotherSlot(player.id, item);
+          return <option key={player.id} value={player.id} disabled={used}>{player.full_name} · {player.team_code}{used ? " — Already used" : ""}</option>;
+        })}
+      </select>
+    </label>;
+  })}</div>{ready && roundStatus.locked && <div className="warning">This round is locked because playoff games have started.</div>}{ready && !players.length && <div className="notice">No players are available for this round yet.</div>}{notice && <div className="notice">{notice}</div>}<div className="roundProgress"><strong>{selectedCount}/6 slots filled</strong><span>{new Set(entryPicks.map((pick) => pick.athlete_id)).size} players saved across the postseason.</span></div></section></main>;
 }
