@@ -1,5 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getNFLScoreProvider } from '@/lib/sports/provider';
+import { getNFLProvider, getNFLScoreProvider } from '@/lib/sports/provider';
 import { calculateFullPprPoints } from '@/lib/sports/fantasy-scoring';
 import { sendNFLResultNotifications } from '@/lib/notifications/results';
 
@@ -163,11 +163,21 @@ export async function gradeNFLWeek(season:number,week:number,now=new Date(),clie
 
 export async function gradeNFLFantasyRound(season:number,roundOrder:number,client?:any){
   const admin=client||createAdminClient();
-  const provider=getNFLScoreProvider();
-  const stats=await provider.playerStatsByWeek(String(season),roundOrder,'POST');
   const {data:pools,error:poolsError}=await admin.from('pools').select('id,scoring_settings').eq('sport','NFL').eq('season',season).eq('pool_type','PLAYOFF_FANTASY').eq('is_active',true);
   if(poolsError)throw poolsError;
+  if(!pools?.length)return {roundOrder,stats:0,fantasyGraded:0,pending:0};
+  const {data:games,error:gamesError}=await admin.from('games').select('status,raw').eq('sport','NFL').eq('season',season).eq('week',roundOrder);
+  if(gamesError)throw gamesError;
+  const playoffGames=(games||[]).filter((game:any)=>game.raw?.seasonType==='POST');
+  if(!playoffGames.length||playoffGames.some((game:any)=>game.status!=='FINAL'&&game.status!=='CANCELLED')){
+    return {roundOrder,stats:0,fantasyGraded:0,pending:true};
+  }
+  const provider=getNFLProvider();
+  if(provider.name!=='sportsdataio')throw new Error('NFL playoff scoring requires the configured SportsDataIO roster and statistics feed.');
+  const stats=await provider.playerStatsByWeek(String(season),roundOrder,'POST');
+  if(!stats.length)throw new Error('No NFL playoff player statistics returned; existing scores were left unchanged.');
   let graded=0;
+  let missingStats=0;
   const statByProviderId=new Map<string,any>();
   for(const stat of stats){
     const current=statByProviderId.get(stat.athleteId)||{...stat,passingYards:0,passingTouchdowns:0,interceptions:0,rushingYards:0,rushingTouchdowns:0,receptions:0,receivingYards:0,receivingTouchdowns:0,fumblesLost:0,twoPointConversions:0};
@@ -186,14 +196,14 @@ export async function gradeNFLFantasyRound(season:number,roundOrder:number,clien
     const providerById=new Map((athletes||[]).map((athlete:any)=>[athlete.id,athlete.provider_athlete_id]));
     for(const pick of picks||[]){
       const stat=statByProviderId.get(String(providerById.get(pick.athlete_id)||''));
-      if(!stat)continue;
+      if(!stat){missingStats++;continue;}
       const points=calculateFullPprPoints(stat,pool.scoring_settings);
       const {error}=await admin.from('playoff_fantasy_picks').update({fantasy_points:points}).eq('id',pick.id);
       if(error)throw error;
       graded++;
     }
   }
-  return {roundOrder,stats:stats.length,fantasyGraded:graded};
+  return {roundOrder,stats:stats.length,fantasyGraded:graded,missingStats};
 }
 
 export async function syncAndGradeNFLWeek(season:number,week:number,seasonType:SeasonType='REG',client?:any,poolId?:string,options:ScoringRunOptions={}){
