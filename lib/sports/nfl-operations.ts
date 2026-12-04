@@ -190,6 +190,8 @@ export async function gradeNFLFantasyRound(season:number,roundOrder:number,clien
       const points=calculateFullPprPoints(stat,pool.scoring_settings);
       const {error}=await admin.from('playoff_fantasy_picks').update({fantasy_points:points}).eq('id',pick.id);
       if(error)throw error;
+      const {error:officialError}=await createAdminClient().from('playoff_official_scores').upsert({pick_id:pick.id,athlete_id:pick.athlete_id,points,graded_at:new Date().toISOString()},{onConflict:'pick_id'});
+      if(officialError)throw officialError;
       graded++;
     }
   }
