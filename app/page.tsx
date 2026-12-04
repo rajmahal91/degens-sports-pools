@@ -63,6 +63,8 @@ function pickemLockTime(
 
 type LeaderboardType = "SURVIVOR" | "PICKEM" | "PLAYOFF_FANTASY";
 type LeaderboardRow = {
+  ownEntry?: boolean;
+  roundPoints?: number | null;
   entryId: string;
   name: string;
   rank: number;
@@ -337,7 +339,7 @@ export default function Home() {
     setLeaderboardLoading(true);
     setLeaderboardError("");
     const weekQuery =
-      leaderboardType === "PICKEM" && leaderboardWeek !== null
+      (leaderboardType === "PICKEM" || leaderboardType === "PLAYOFF_FANTASY") && leaderboardWeek !== null
         ? `&week=${leaderboardWeek}`
         : "";
     fetch(`/api/leaderboard?poolId=${encodeURIComponent(selected.id)}${weekQuery}`, { signal: controller.signal })
@@ -1513,6 +1515,16 @@ export default function Home() {
               ))}
             </div>
           )}
+          {leaderboardType === "PLAYOFF_FANTASY" && leaderboardPools.length > 0 && (
+            <label className="fieldLabel">Playoff round
+              <select className="textInput" value={leaderboardWeek ?? 0} onChange={(event) => {
+                setLeaderboardWeek(Number(event.target.value) || null);
+                setLeaderboardRows([]);
+              }}>
+                {["Overall", "Wild Card", "Divisional", "Conference Championship", "Super Bowl"].map((label, index) => <option key={label} value={index}>{label}</option>)}
+              </select>
+            </label>
+          )}
           {leaderboardType === "PICKEM" && leaderboardPools.length > 0 && (
             <div
               className="leaderboardPeriodPicker"
@@ -1643,13 +1655,13 @@ export default function Home() {
           ) : visibleLeaderboard.length ? (
             visibleLeaderboard.map((row) => (
               <div className="leaderRow" key={row.entryId}>
-                <b>#{row.rank}</b>
+                <b>{row.rank == null ? "—" : `#${row.rank}`}</b>
                 <div>
-                  <strong>{row.name}</strong>
+                  <strong>{row.name}{row.ownEntry ? " · Your entry" : ""}</strong>
                   <span>{row.detail}</span>
                 </div>
                 <div className="leaderResult">
-                  <b>{row.score}</b>
+                  <b>{leaderboardType === "PLAYOFF_FANTASY" ? (leaderboardWeek === null ? row.score : row.roundPoints)?.toFixed(2) ?? "—" : row.score}</b>
                   <span className={row.alive === false ? "out" : "alive"}>{row.status}</span>
                 </div>
               </div>
